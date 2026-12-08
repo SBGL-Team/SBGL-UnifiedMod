@@ -104,13 +104,18 @@ namespace SBGL.UnifiedMod.Core
             return GATEWAY_MODE_RANKED;
         }
 
-        /// <summary>Ranked — moderate wind, White Flag off, Comeback off. All other settings are game defaults.</summary>
+        /// <summary>
+        /// Ranked (FFA and teams) — moderate wind, White Flag off, Comeback off, 3 seconds of
+        /// start protection. All other settings are game defaults.
+        /// </summary>
         public static Dictionary<MatchSetupRules.Rule, float> GetRankedRulesSettings() =>
             new Dictionary<MatchSetupRules.Rule, float>
             {
-                { MatchSetupRules.Rule.Wind,      2f }, // Moderate
-                { MatchSetupRules.Rule.Comeback,  0f },
-                { MatchSetupRules.Rule.WhiteFlag, 0f },
+                { MatchSetupRules.Rule.Wind,                    2f }, // Moderate
+                { MatchSetupRules.Rule.Comeback,                0f },
+                { MatchSetupRules.Rule.WhiteFlag,               0f },
+                // Replaces the league's old early-fire rule: nobody can be hit for the first 3s.
+                { MatchSetupRules.Rule.StartProtectionDuration, 3f },
             };
 
         /// <summary>Pro Series — same base settings as ranked.</summary>
@@ -186,6 +191,8 @@ namespace SBGL.UnifiedMod.Core
                     if (value == 2f) return "Medium";
                     if (value == 3f) return "High";
                     return value.ToString("G");
+                case MatchSetupRules.Rule.StartProtectionDuration:
+                    return value == 0f ? "Off" : $"{value:G}s";
                 default:
                     if (value == 0f) return "Off";
                     if (value == 1f) return "On";

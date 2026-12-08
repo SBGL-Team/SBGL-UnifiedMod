@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.1.45
+* Ranked matches, both Free For All and Teams, now turn on the game's new Start Protection setting at 3 seconds. Nobody can be hit for the first 3 seconds of a hole, which replaces the league's early-fire rule. Matches from the queue pick this up automatically. Casual and Pro Series are unchanged.
+
 ## 0.1.41
 * Fixed the SBGL scoreboard staying empty and match results not uploading after the latest Super Battle Golf update. The update renamed the player name the scoreboard used to find your own row, which stopped it reading the scoreboard at all.
 
