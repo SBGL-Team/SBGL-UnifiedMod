@@ -22,4 +22,4 @@ repository = "https://thunderstore.io"
 communities = ["super-battle-golf"]
 
 [publish.categories]
-super-battle-golf = ["mods", "qol", "clientside", "allclients"]
+super-battle-golf = ["mods", "qol", "clientside", "allclients", "ai-generated"]
