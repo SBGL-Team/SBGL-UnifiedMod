@@ -69,7 +69,8 @@ if ($zipHash -ne $newHash) { throw "Hash mismatch: the gist file approves $newHa
 # 2. Is this version live on Thunderstore yet?
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $live = $null
-try { $live = (Invoke-RestMethod 'https://thunderstore.io/api/experimental/package/KingCox22/SBGL_UnifiedMod/').latest.version_number } catch { }
+# The query string skips Thunderstore's cached copy, which lags a fresh upload by minutes.
+try { $live = (Invoke-RestMethod ('https://thunderstore.io/api/experimental/package/KingCox22/SBGL_UnifiedMod/?t=' + [DateTime]::UtcNow.Ticks)).latest.version_number } catch { }
 
 # 3. Current gist, and anything else that changed in it since the file was generated.
 $currentText = (& $gh gist view $GistId --filename Approved_Mods.json --raw) -join "`n"

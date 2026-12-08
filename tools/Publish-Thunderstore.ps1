@@ -61,8 +61,10 @@ $published = @()
 try {
     $pkg = Invoke-RestMethod "https://thunderstore.io/api/experimental/package/$Namespace/$Name/"
     $published = @($pkg.latest.version_number)
-    $v1 = Invoke-RestMethod "https://thunderstore.io/c/super-battle-golf/api/v1/package/" -ErrorAction SilentlyContinue |
-        Where-Object { $_.full_name -eq "$Namespace-$Name" } | Select-Object -First 1
+    # Assign first: PowerShell 7 sends Invoke-RestMethod's JSON array down a pipeline as one
+    # object, so filtering it directly matched every package and took their versions as ours.
+    $allPackages = Invoke-RestMethod "https://thunderstore.io/c/super-battle-golf/api/v1/package/" -ErrorAction SilentlyContinue
+    $v1 = $allPackages | Where-Object { $_.full_name -eq "$Namespace-$Name" } | Select-Object -First 1
     if ($v1) { $published += @($v1.versions.version_number) }
 } catch {
     Write-Warning "Couldn't read the published versions from Thunderstore: $($_.Exception.Message)"
