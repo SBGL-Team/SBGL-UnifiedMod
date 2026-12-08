@@ -1,0 +1,25 @@
+# Thunderstore CLI (tcli) settings, used by tools\Publish-Thunderstore.ps1 to upload the
+# zip the build makes. The build itself still packages the mod; tcli only publishes it.
+# The version comes from manifest.json at upload time, so it isn't repeated here.
+# The upload token is never stored here: it comes from the TCLI_AUTH_TOKEN environment variable.
+
+[config]
+schemaVersion = "0.0.1"
+
+[package]
+namespace = "KingCox22"
+name = "SBGL_UnifiedMod"
+versionNumber = "0.0.0"
+description = "Official Super Battle Golf League mod."
+websiteUrl = ""
+containsNsfwContent = false
+
+[package.dependencies]
+BepInEx-BepInExPack = "5.4.2100"
+
+[publish]
+repository = "https://thunderstore.io"
+communities = ["super-battle-golf"]
+
+[publish.categories]
+super-battle-golf = ["mods", "qol", "clientside", "allclients"]

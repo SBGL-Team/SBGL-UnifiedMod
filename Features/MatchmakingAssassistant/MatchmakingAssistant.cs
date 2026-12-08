@@ -178,6 +178,11 @@ namespace SBGLeagueAutomation
         // Red/Blue assignment captured from the game while still in the match. Finalization can run
         // after returning to the driving range, by which point CourseManager.PlayerStates is gone.
         private Dictionary<string, Team> _cachedTeamAssignments = new Dictionary<string, Team>(StringComparer.OrdinalIgnoreCase);
+        // The game's own team score (holes won, CourseManager.TeamStates.courseScore), captured
+        // while still in the match. -1 = never read. This is the score the in-game scoreboard
+        // shows for Teams; it is not the sum of the players' individual points.
+        private int _cachedRedTeamScore = -1;
+        private int _cachedBlueTeamScore = -1;
         private byte[] _pendingMatchScreenshotBytes = null;
         private string _pendingMatchScreenshotFileName = null;
         private string _pendingUploadedScreenshotUrl = null;
@@ -734,6 +739,7 @@ namespace SBGLeagueAutomation
                     return _finalLeaderboardSnapshot != null && _finalLeaderboardSnapshot.Count > 0;
                 }
 
+                if (IsCurrentMatchTeamRanked()) RefreshCachedTeamScores();
                 liveLeaderboard.CaptureLeaderboardSnapshot();
                 CacheLeaderboardSnapshot(liveLeaderboard.GetFinalLeaderboardSnapshot(), source);
 
@@ -1411,6 +1417,8 @@ namespace SBGLeagueAutomation
             _lastSubmittedScores.Clear();
             _lastSubmittedScoresVsPar.Clear();
             _cachedTeamAssignments.Clear();
+            _cachedRedTeamScore = -1;
+            _cachedBlueTeamScore = -1;
             _matchEntriesCreated = false;
             _matchStatsSubmitted = false;
             _proSeriesSkipLogged = false;
@@ -2569,6 +2577,33 @@ namespace SBGLeagueAutomation
         }
 
         /// <summary>
+        /// Copies the game's team scores (holes won) into the cache. Hole wins only grow during a
+        /// course, and the game zeroes them once we are back on the driving range, so a lower
+        /// total than the one already cached is ignored rather than overwriting the real result.
+        /// </summary>
+        private void RefreshCachedTeamScores() {
+            try {
+                if (!SingletonNetworkBehaviour<CourseManager>.HasInstance) return;
+                var states = CourseManager.TeamStates;
+                if (states == null) return;
+
+                int red = states.TryGetValue(Team.Red, out var redState) ? redState.courseScore : 0;
+                int blue = states.TryGetValue(Team.Blue, out var blueState) ? blueState.courseScore : 0;
+
+                int cachedTotal = Math.Max(0, _cachedRedTeamScore) + Math.Max(0, _cachedBlueTeamScore);
+                if (_cachedRedTeamScore >= 0 && red + blue < cachedTotal) return;
+
+                if (red != _cachedRedTeamScore || blue != _cachedBlueTeamScore) {
+                    _cachedRedTeamScore = red;
+                    _cachedBlueTeamScore = blue;
+                    Log($"<color=cyan>[Teams] Team score (holes won): Red {red} - Blue {blue}</color>");
+                }
+            } catch (System.Exception ex) {
+                Log($"<color=yellow>[Teams] Failed to read team scores: {ex.Message}</color>");
+            }
+        }
+
+        /// <summary>
         /// Resolves display name, pre-match MMR and current scores for each player so the whole
         /// roster can be submitted in a single match.submit call.
         /// </summary>
@@ -2706,6 +2741,7 @@ namespace SBGLeagueAutomation
                 if (IsCurrentMatchTeamRanked()) {
                     var liveTeams = ReadInGameTeamAssignments();
                     if (liveTeams.Count > 0) _cachedTeamAssignments = liveTeams;
+                    RefreshCachedTeamScores();
                 }
 
                 if (_currentMatchId == null) continue;
@@ -3775,10 +3811,21 @@ namespace SBGLeagueAutomation
 
             payload["red_players"] = new JArray(red.Select(p => new JObject { ["player_id"] = p.PlayerId }));
             payload["blue_players"] = new JArray(blue.Select(p => new JObject { ["player_id"] = p.PlayerId }));
-            payload["red_team_score"] = red.Sum(p => p.GamePoints);
-            payload["blue_team_score"] = blue.Sum(p => p.GamePoints);
+            // The team score is the game's holes-won count, not the players' points added up.
+            // Fall back to the points sum only if the game's value was never readable.
+            RefreshCachedTeamScores();
+            int redPoints = red.Sum(p => p.GamePoints);
+            int bluePoints = blue.Sum(p => p.GamePoints);
+            bool haveGameScore = _cachedRedTeamScore >= 0 && _cachedBlueTeamScore >= 0;
+            int redScore = haveGameScore ? _cachedRedTeamScore : redPoints;
+            int blueScore = haveGameScore ? _cachedBlueTeamScore : bluePoints;
+            if (!haveGameScore)
+                Log("<color=yellow>[Teams] Game team score unavailable — falling back to summed player points</color>");
 
-            Log($"<color=cyan>[Teams] Red {red.Sum(p => p.GamePoints)} ({string.Join(", ", red.Select(p => p.PlayerName))}) vs Blue {blue.Sum(p => p.GamePoints)} ({string.Join(", ", blue.Select(p => p.PlayerName))})</color>");
+            payload["red_team_score"] = redScore;
+            payload["blue_team_score"] = blueScore;
+
+            Log($"<color=cyan>[Teams] Red {redScore} ({string.Join(", ", red.Select(p => p.PlayerName))}) vs Blue {blueScore} ({string.Join(", ", blue.Select(p => p.PlayerName))}) — player points {redPoints} vs {bluePoints}</color>");
             return true;
         }
 

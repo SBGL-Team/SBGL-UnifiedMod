@@ -50,16 +50,29 @@ namespace SBGL.UnifiedMod.Patches
         }
 
         /// <summary>
-        /// Hook after MatchSetupMenu.OnStartClient - fires after rules.Initialize() runs on the server.
-        /// This is the correct timing: dropdowns and sliders are populated, SyncDictionary is ready.
+        /// Hook after MatchSetupRules.Initialize on the server. On the host,
+        /// MatchSetupMenu.OnStartClient does nothing: the menu loads Lobby.json asynchronously,
+        /// and once that finishes it runs rules.Initialize(), which resets every rule to the saved
+        /// preset unless that preset is Custom. Anything applied before this point is wiped, so
+        /// this is the first moment the rules can be set and stay set. It runs once per scene
+        /// (the Driving Range and every hole).
         /// </summary>
         [HarmonyPostfix]
-        [HarmonyPatch(typeof(MatchSetupMenu), nameof(MatchSetupMenu.OnStartClient))]
-        public static void PatchMatchSetupMenuOnStartClient(MatchSetupMenu __instance)
+        [HarmonyPatch(typeof(MatchSetupRules), nameof(MatchSetupRules.Initialize))]
+        public static void PatchMatchSetupRulesInitialize(MatchSetupRules __instance)
         {
             try
             {
-                if (!__instance.isServer) return;
+                if (__instance == null || !__instance.isServer) return;
+
+                var menu = SingletonNetworkBehaviour<MatchSetupMenu>.HasInstance
+                    ? SingletonNetworkBehaviour<MatchSetupMenu>.Instance
+                    : Object.FindAnyObjectByType<MatchSetupMenu>();
+                if (menu == null)
+                {
+                    LogError("MatchSetupMenu not found after rules initialized");
+                    return;
+                }
 
                 // The saved setting is the escape hatch for when rule enforcement itself is
                 // misbehaving, so it wins everywhere, including matches from the queue.
@@ -88,28 +101,23 @@ namespace SBGL.UnifiedMod.Patches
                     return;
                 }
 
-                var matchSetup = __instance.rules;
-                if (matchSetup == null)
-                {
-                    LogError("__instance.rules is null");
-                    return;
-                }
+                var matchSetup = __instance;
 
-                Log($"=== APPLYING SEASON {SeasonRuleSets.Current.Season} RULES (OnStartClient) ===");
+                Log($"=== APPLYING SEASON {SeasonRuleSets.Current.Season} RULES (rules initialized) ===");
                 Log($"  Website Season: {(SeasonRuleSets.WebsiteSeason > 0 ? SeasonRuleSets.WebsiteSeason.ToString() : "unknown")}");
                 Log($"  Match Type: {matchType}");
                 Log($"  Host Ruleset: {PlayerPrefs.GetString("HostRuleset", "ranked")}");
 
                 ApplyRulesToMatchSetup(matchSetup);
-                ApplyCourseSelection(__instance);
+                ApplyCourseSelection(menu);
                 // Queue matches are held to their format; a host's own lobby keeps its mode
-                ApplyGameMode(__instance, enforceRankedSingles: fromMatchmaking);
+                ApplyGameMode(menu, enforceRankedSingles: fromMatchmaking);
 
                 Log($"============================");
             }
             catch (System.Exception ex)
             {
-                LogError($"Exception in PatchMatchSetupMenuOnStartClient: {ex.Message}");
+                LogError($"Exception in PatchMatchSetupRulesInitialize: {ex}");
             }
         }
 
@@ -175,7 +183,12 @@ namespace SBGL.UnifiedMod.Patches
                 }
             }
 
-            Log($"✓ Applied {appliedCount}/{rulesDict.Count} Season {season.Season} rules (item weights at game defaults)");
+            // Mark the rules as Custom. Setting values directly leaves the preset on Classic, and
+            // the game treats a non-Custom preset as "use the defaults": the next scene's
+            // Lobby.json load and rules.Initialize() would both reset everything to Classic.
+            matchSetup.SetPreset(MatchSetupRules.Preset.Custom);
+
+            Log($"✓ Applied {appliedCount}/{rulesDict.Count} Season {season.Season} rules, preset Custom (item weights at game defaults)");
         }
 
         public static void ApplyCourseSelection(MatchSetupMenu menu)
@@ -235,9 +248,11 @@ namespace SBGL.UnifiedMod.Patches
             // Enable random order and set the season's hole count (team matches come through here too)
             int numHoles = season.RankedNumHoles;
             menu.NetworkrandomEnabled = true;
-            menu.courseRandomToggle.isOn = true;
+            if (menu.courseRandomToggle != null)
+                menu.courseRandomToggle.isOn = true;
             menu.NetworkrandomCupNumHoles = numHoles;
-            menu.numberOfHolesSlider.value = numHoles;
+            if (menu.numberOfHolesSlider != null)
+                menu.numberOfHolesSlider.value = numHoles;
 
             Log($"  ✓ Season {season.Season}: set {eligibleHoles.Count} eligible holes ({matchedNames.Count} banned excluded), random order ON, {numHoles} holes");
         }

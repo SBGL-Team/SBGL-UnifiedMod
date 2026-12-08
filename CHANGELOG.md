@@ -3,6 +3,17 @@
 ## 0.1.45
 * Ranked matches, both Free For All and Teams, now turn on the game's new Start Protection setting at 3 seconds. Nobody can be hit for the first 3 seconds of a hole, which replaces the league's early-fire rule. Matches from the queue pick this up automatically. Casual and Pro Series are unchanged.
 
+## 0.1.44
+* If the approved mods list can't be downloaded, the compliance check now fails closed. Before, a failed download quietly switched checking off: your own install showed as clean and other players showed as unverified but never flagged. Now you get a red "compliance check unavailable" banner, and nobody, you included, shows as compliant until the list loads. The mod retries every 30 seconds instead of waiting for the next sync, and re-checks everyone in the lobby as soon as it succeeds.
+* A broken or incomplete download of the approved mods list no longer replaces a good one. The list is only accepted if it pins this mod's build, and a failed refresh keeps the list already loaded.
+
+## 0.1.43
+* Fixed hosted lobbies dropping back to Classic rules (low wind, no shot timer) after the first hole or the first match. The mod set the rules before the game had finished loading the lobby, and left the lobby marked as Classic, so the game reset everything to Classic on the next scene. The rules are now applied once the game has loaded the lobby on each scene, and the lobby is marked as Custom so they stick. The lobby's rules label now reads Custom instead of Classic.
+* Fixed an error some hosts saw on each hole while the mod set up the course list.
+
+## 0.1.42
+* Fixed team matches (2v2 and up) uploading the wrong team score. The upload added up every player's points instead of using the team score the game shows, the number of holes each team won. Singles matches were not affected.
+
 ## 0.1.41
 * Fixed the SBGL scoreboard staying empty and match results not uploading after the latest Super Battle Golf update. The update renamed the player name the scoreboard used to find your own row, which stopped it reading the scoreboard at all.
 

@@ -77,6 +77,18 @@ namespace SBGL.UnifiedMod.Features.CompetitivePluginCheck
             /// <summary>Plugins this peer reported that fail OUR copy of the manifest.</summary>
             public List<string> FailedPlugins { get; } = new List<string>();
 
+            /// <summary>
+            /// The peer's last v2 report, kept so it can be checked again once our manifest
+            /// loads instead of waiting for the next broadcast.
+            /// </summary>
+            public string LastVerifiablePayload { get; set; }
+
+            /// <summary>
+            /// We failed to load the approved-mods list, so this player could not be checked.
+            /// Counts as non-compliant: an unchecked player is never shown as clean.
+            /// </summary>
+            public bool CannotVerify { get; set; }
+
             /// <summary>The peer's own local scan verdict, as self-reported.</summary>
             public bool SelfReportedIllegal { get; set; }
 
@@ -370,6 +382,22 @@ namespace SBGL.UnifiedMod.Features.CompetitivePluginCheck
         };
 
         private AllowedModsSnapshot _allowedModsSnapshot = AllowedModsSnapshot.Empty;
+
+        /// <summary>
+        /// Loading: no fetch has finished yet (the first seconds after startup).
+        /// Loaded: we hold a valid manifest, possibly from an earlier fetch.
+        /// Unavailable: a fetch finished and we still have no valid manifest. Checking fails
+        /// closed in this state: nobody, ourselves included, is shown as compliant.
+        /// </summary>
+        private enum ManifestState { Loading, Loaded, Unavailable }
+        private ManifestState _manifestState = ManifestState.Loading;
+        private string _manifestFailureReason = "";
+        private float _nextManifestRetryTime = 0f;
+        private bool _manifestFetchInFlight = false;
+        private const float MANIFEST_RETRY_INTERVAL = 30f;
+        private const int MANIFEST_FETCH_TIMEOUT = 15;
+
+        private bool IsManifestUnavailable => _manifestState == ManifestState.Unavailable;
 
         // Newest SBGL Unified Mod on Thunderstore and when it was published - the "when" behind
         // the update notices. Null until the first successful check.
@@ -747,6 +775,14 @@ namespace SBGL.UnifiedMod.Features.CompetitivePluginCheck
             // Same rule the receiver applies to a peer's MOD record.
             self.IsCompliant = !IsFailingVerdict(EvaluatePlugin("com.sbgl.unified", GetOwnUnifiedModSha256()));
             self.HasMelonLoader = HasMelonLoaderLoaded();
+
+            // Without the approved list we can't vouch for our own install either.
+            self.CannotVerify = IsManifestUnavailable;
+            if (self.CannotVerify)
+            {
+                self.IsCompliant = false;
+                self.FailedPlugins.Add("Can't verify - approved mods list unavailable");
+            }
         }
 
         private string _lastLoggedScanSignature = null;
@@ -764,7 +800,10 @@ namespace SBGL.UnifiedMod.Features.CompetitivePluginCheck
 
             if (_allowedModsSnapshot.Count == 0)
             {
-                UnityEngine.Debug.LogWarning("[SBGL-CompPluginCheck] Local scan: no approved-mods manifest loaded yet - compliance checking is inactive (normal at startup; persistent means the fetch is failing).");
+                if (IsManifestUnavailable)
+                    UnityEngine.Debug.LogError($"[SBGL-CompPluginCheck] Local scan: approved-mods list unavailable ({_manifestFailureReason}) - this install can't be verified and is treated as non-compliant.");
+                else
+                    UnityEngine.Debug.Log("[SBGL-CompPluginCheck] Local scan: approved-mods list still loading.");
                 return;
             }
 
@@ -2038,6 +2077,8 @@ namespace SBGL.UnifiedMod.Features.CompetitivePluginCheck
         /// </summary>
         private void ApplyVerifiableReport(PlayerComplianceStatus status, string payload)
         {
+            status.LastVerifiablePayload = payload;
+            status.CannotVerify = false;
             status.HasReportedMods = true;
             status.HasVerifiedReport = true;
             status.IsLegacyReport = false;
@@ -2114,12 +2155,29 @@ namespace SBGL.UnifiedMod.Features.CompetitivePluginCheck
             if (manifestMissing)
             {
                 // We received a well-formed report but have nothing to check it against.
-                // Present it as unverified rather than passing or failing the peer.
                 status.HasVerifiedReport = false;
-                status.IsLegacyReport = true;
-                status.IsCompliant = true;
                 status.FailedPlugins.Clear();
-                UnityEngine.Debug.LogWarning($"[SBGL-CompPluginCheck] Cannot verify player {status.SteamId}: no approved-mods manifest loaded locally.");
+                if (IsManifestUnavailable)
+                {
+                    // The fetch failed: fail closed. The peer is not cleared and shows as
+                    // unchecked. The report is kept and re-checked once the list loads.
+                    status.CannotVerify = true;
+                    status.IsLegacyReport = false;
+                    status.IsCompliant = false;
+                    status.FailedPlugins.Add("Can't verify - approved mods list unavailable on this PC");
+                    if (status.LastLoggedVerdict != "cannot-verify")
+                    {
+                        status.LastLoggedVerdict = "cannot-verify";
+                        UnityEngine.Debug.LogError($"[SBGL-CompPluginCheck] Cannot verify player {status.SteamId}: the approved-mods list failed to load ({_manifestFailureReason}). Treating as unverified, not compliant.");
+                    }
+                }
+                else
+                {
+                    // Still loading at startup: shown as unverified for a few seconds, then
+                    // re-checked when the list lands.
+                    status.IsLegacyReport = true;
+                    status.IsCompliant = true;
+                }
                 return;
             }
 
@@ -2628,6 +2686,9 @@ namespace SBGL.UnifiedMod.Features.CompetitivePluginCheck
                 while (timer > 0)
                 {
                     _timeUntilNextUpdate = timer;
+                    if (_manifestState != ManifestState.Loaded && !_manifestFetchInFlight
+                        && Time.realtimeSinceStartup >= _nextManifestRetryTime)
+                        StartCoroutine(FetchManifestRoutine());
                     UpdateUIReport();
                     yield return new WaitForSeconds(1f);
                     timer -= 1f;
@@ -3182,20 +3243,80 @@ namespace SBGL.UnifiedMod.Features.CompetitivePluginCheck
 
         IEnumerator CheckPluginsRoutine()
         {
-            string url = ALLOWED_MODS_URL + "?t=" + DateTime.Now.Ticks;
-            using (UnityWebRequest w = UnityWebRequest.Get(url))
-            {
-                yield return w.SendWebRequest();
-                if (w.result == UnityWebRequest.Result.Success)
-                {
-                    _allowedModsSnapshot = AllowedModsSnapshot.Parse(w.downloadHandler.text);
-                }
-            }
+            yield return FetchManifestRoutine();
 
             if (Time.realtimeSinceStartup >= _nextReleaseCheckTime)
             {
                 _nextReleaseCheckTime = Time.realtimeSinceStartup + RELEASE_CHECK_INTERVAL;
                 yield return CheckLatestReleaseRoutine();
+            }
+        }
+
+        /// <summary>
+        /// Fetches the approved-mods list. A response only replaces the list we hold if it is
+        /// a usable manifest that pins a hash for this mod. A garbage, truncated or permissive
+        /// (unpinned) response is rejected instead of quietly switching checking off. If we end
+        /// up holding no valid list, checking fails closed and the fetch is retried every
+        /// MANIFEST_RETRY_INTERVAL seconds instead of waiting for the next full sync.
+        /// </summary>
+        IEnumerator FetchManifestRoutine()
+        {
+            if (_manifestFetchInFlight) yield break;
+            _manifestFetchInFlight = true;
+            string failure = null;
+
+            string url = ALLOWED_MODS_URL + "?t=" + DateTime.Now.Ticks;
+            using (UnityWebRequest w = UnityWebRequest.Get(url))
+            {
+                w.timeout = MANIFEST_FETCH_TIMEOUT;
+                yield return w.SendWebRequest();
+                if (w.result != UnityWebRequest.Result.Success)
+                {
+                    failure = $"request failed: {w.error}";
+                }
+                else
+                {
+                    var parsed = AllowedModsSnapshot.Parse(w.downloadHandler.text);
+                    var ownHashes = parsed.GetAllowedHashes(UNIFIED_MOD_GUID);
+                    if (parsed.Count == 0)
+                        failure = "response was empty or not a valid manifest";
+                    else if (ownHashes == null || ownHashes.Count == 0)
+                        failure = "response pins no hash for SBGL Unified Mod (rejected as permissive)";
+                    else
+                        _allowedModsSnapshot = parsed;
+                }
+            }
+            _manifestFetchInFlight = false;
+
+            var previous = _manifestState;
+            if (failure == null)
+            {
+                _manifestState = ManifestState.Loaded;
+                _manifestFailureReason = "";
+            }
+            else
+            {
+                // A failed refresh keeps the last good list; only having no list fails closed.
+                _manifestState = _allowedModsSnapshot.Count > 0 ? ManifestState.Loaded : ManifestState.Unavailable;
+                _manifestFailureReason = failure;
+                _nextManifestRetryTime = Time.realtimeSinceStartup + MANIFEST_RETRY_INTERVAL;
+                if (_manifestState == ManifestState.Unavailable)
+                    UnityEngine.Debug.LogError($"[SBGL-CompPluginCheck] Approved-mods list unavailable ({failure}). Compliance checking is failing closed: nobody is shown as compliant. Retrying in {MANIFEST_RETRY_INTERVAL:0}s.");
+                else
+                    UnityEngine.Debug.LogWarning($"[SBGL-CompPluginCheck] Approved-mods refresh failed ({failure}); keeping the list already loaded.");
+            }
+
+            if (previous != ManifestState.Loaded && _manifestState == ManifestState.Loaded)
+                RecheckStoredReports();
+        }
+
+        /// <summary>Re-checks every peer's last report against the manifest we now hold.</summary>
+        private void RecheckStoredReports()
+        {
+            foreach (var status in _playerComplianceStatus.Values.ToList())
+            {
+                if (status == null || string.IsNullOrEmpty(status.LastVerifiablePayload)) continue;
+                ApplyVerifiableReport(status, status.LastVerifiablePayload);
             }
         }
 
@@ -3352,7 +3473,12 @@ namespace SBGL.UnifiedMod.Features.CompetitivePluginCheck
 
             UpdateDebugWindow(localPluginScan);
 
-            if (_illegalWarningText != null)
+            if (_illegalWarningText != null && IsManifestUnavailable && !localPluginScan.HasIllegalMods)
+            {
+                _illegalWarningText.gameObject.SetActive(true);
+                _illegalWarningText.text = "COMPLIANCE CHECK UNAVAILABLE\n<size=18>Couldn't load the approved mods list, so your install can't be verified. Retrying...</size>";
+            }
+            else if (_illegalWarningText != null)
             {
                 _illegalWarningText.gameObject.SetActive(localPluginScan.HasIllegalMods);
 
@@ -3469,12 +3595,21 @@ namespace SBGL.UnifiedMod.Features.CompetitivePluginCheck
             if (s == null) return false;
             if (s.TimedOut) return true;
             if (!s.HasReportedMods) return false;
-            return !s.IsCompliant || s.HasMelonLoader || s.FailedPlugins.Count > 0 || s.SelfReportedIllegal;
+            return s.CannotVerify || !s.IsCompliant || s.HasMelonLoader || s.FailedPlugins.Count > 0 || s.SelfReportedIllegal;
         }
 
         private void UpdateNonCompliantPlayersBanner()
         {
             if (_nonCompliantPlayersText == null) return;
+
+            // Without the list every player is unchecked. Say that once rather than naming
+            // the whole lobby as cheating; the panel still marks each of them red.
+            if (IsManifestUnavailable)
+            {
+                _nonCompliantPlayersText.text = "CAN'T VERIFY PLAYERS\n<size=18>The approved mods list didn't load, so nobody in this lobby can be checked. Retrying...</size>";
+                _nonCompliantPlayersText.gameObject.SetActive(true);
+                return;
+            }
 
             var names = new List<string>();
             bool anyOutdated = false;
